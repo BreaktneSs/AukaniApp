@@ -1,4 +1,51 @@
 import prisma from "../config/prisma.js"
+import { bogotaToday, bogotaRange, shiftDate, daysBetween } from "../utils/bogota.js"
+
+const MAX_REPORT_DAYS = 366
+
+// Ventas netas por día (hora de Bogotá). Las devoluciones son pagos negativos.
+async function dailyRows(dateFrom, dateTo) {
+  return prisma.$queryRaw`
+    SELECT to_char((o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD') AS day,
+           COUNT(DISTINCT o.id) FILTER (WHERE o.status <> 'REFUNDED')::int AS orders,
+           CAST(COALESCE(SUM(op.amount), 0) AS FLOAT) AS revenue,
+           CAST(COALESCE(-SUM(op.amount) FILTER (WHERE op.amount < 0), 0) AS FLOAT) AS refunds
+    FROM "Order" o
+    LEFT JOIN "OrderPayment" op ON op."orderId" = o.id
+    WHERE o."createdAt" BETWEEN ${dateFrom} AND ${dateTo}
+      AND o.status IN ('COMPLETED', 'PARTIAL_REFUND', 'REFUNDED')
+    GROUP BY 1`
+}
+
+// Utilidad bruta estimada con el costo ACTUAL del producto (no hay costo histórico por venta).
+// Solo cuenta las líneas de productos que tienen costo; coveragePct dice qué parte de la venta es.
+async function profitTotals(dateFrom, dateTo) {
+  const [r] = await prisma.$queryRaw`
+    SELECT CAST(COALESCE(SUM((oi.quantity - oi."refundedQty") * oi.price), 0) AS FLOAT) AS revenue,
+           CAST(COALESCE(SUM((oi.quantity - oi."refundedQty") * oi.price) FILTER (WHERE p.cost IS NOT NULL), 0) AS FLOAT) AS covered,
+           CAST(COALESCE(SUM((oi.quantity - oi."refundedQty") * p.cost) FILTER (WHERE p.cost IS NOT NULL), 0) AS FLOAT) AS cost
+    FROM "Order" o
+    JOIN "OrderItem" oi ON oi."orderId" = o.id
+    JOIN "Product" p ON p.id = oi."productId"
+    WHERE o."createdAt" BETWEEN ${dateFrom} AND ${dateTo}
+      AND o.status IN ('COMPLETED', 'PARTIAL_REFUND')`
+  return {
+    grossProfit: Number(r.covered) - Number(r.cost),
+    coveragePct: Number(r.revenue) > 0 ? Math.round((Number(r.covered) / Number(r.revenue)) * 100) : 100,
+  }
+}
+
+async function expensesTotal(dateFrom, dateTo) {
+  const agg = await prisma.expense.aggregate({ where: { createdAt: { gte: dateFrom, lte: dateTo } }, _sum: { amount: true } })
+  return Number(agg._sum.amount ?? 0)
+}
+
+function sumDays(rows) {
+  const revenue = rows.reduce((a, r) => a + Number(r.revenue), 0)
+  const orders  = rows.reduce((a, r) => a + r.orders, 0)
+  return { totalRevenue: revenue, totalOrders: orders, refundsTotal: rows.reduce((a, r) => a + Number(r.refunds), 0),
+           avgTicket: orders > 0 ? revenue / orders : 0 }
+}
 
 export const orderService = {
   async createSale({ items, payments, userId, shiftId, accountId = null, accountItemUpdates = [], closeAccount = false }) {
@@ -142,9 +189,10 @@ export const orderService = {
   async refund(orderId, userId, items, refundPaymentMethodId) {
     const order = await prisma.order.findUnique({
       where: { id: orderId },
-      include: { items: { include: { product: true } } },
+      include: { items: { include: { product: true } }, shift: { select: { status: true } } },
     })
     if (!order) throw { statusCode: 404, message: "Venta no encontrada" }
+    if (order.shift.status !== "OPEN") throw { statusCode: 409, message: "Solo se puede devolver mientras el turno de caja de la venta siga abierto" }
     if (order.status === "CANCELLED")      throw { statusCode: 409, message: "La venta está cancelada" }
     if (order.status === "REFUNDED")       throw { statusCode: 409, message: "La venta ya fue devuelta completamente" }
     if (!refundPaymentMethodId)            throw { statusCode: 400, message: "Debes indicar el método de devolución" }
@@ -230,6 +278,7 @@ export const orderService = {
         where, skip, take: limit, orderBy: { createdAt: "desc" },
         include: {
           user: { select: { id: true, name: true } },
+          shift: { select: { status: true } },
           payments: { include: { paymentMethod: true } },
           _count: { select: { items: true } },
           items: { where: { originalPrice: { not: null } }, select: { id: true }, take: 1 },
@@ -249,141 +298,144 @@ export const orderService = {
   async getById(id) {
     return prisma.order.findUnique({
       where: { id },
-      include: { user: { select: { id: true, name: true } }, items: { include: { product: { select: { id: true, name: true, barcode: true } }, addedBy: { select: { id: true, name: true } } } }, payments: { include: { paymentMethod: true } } },
+      include: { user: { select: { id: true, name: true } }, shift: { select: { status: true } }, items: { include: { product: { select: { id: true, name: true, barcode: true } }, addedBy: { select: { id: true, name: true } } } }, payments: { include: { paymentMethod: true } } },
     })
   },
 
+  // Venta neta = suma de pagos de la venta. Las devoluciones son pagos negativos
+  // (misma fuente que el cierre de turno). Una venta cuenta en el día en que se hizo.
   async getDailySummary() {
-    const today = new Date(); today.setHours(0, 0, 0, 0)
-    const tomorrow = new Date(today); tomorrow.setDate(tomorrow.getDate() + 1)
-    const where = { createdAt: { gte: today, lt: tomorrow }, status: "COMPLETED" }
-    const [count, aggregate] = await Promise.all([prisma.order.count({ where }), prisma.order.aggregate({ where, _sum: { total: true } })])
-    return { date: today.toISOString().split("T")[0], totalOrders: count, totalRevenue: Number(aggregate._sum.total ?? 0) }
+    const date = bogotaToday()
+    const { from, to } = bogotaRange(date, date)
+    const [row] = await prisma.$queryRaw`
+      SELECT COUNT(DISTINCT o.id) FILTER (WHERE o.status <> 'REFUNDED')::int AS orders,
+             CAST(COALESCE(SUM(op.amount), 0) AS FLOAT) AS revenue
+      FROM "Order" o
+      LEFT JOIN "OrderPayment" op ON op."orderId" = o.id
+      WHERE o."createdAt" BETWEEN ${from} AND ${to}
+        AND o.status IN ('COMPLETED', 'PARTIAL_REFUND', 'REFUNDED')`
+    return { date, totalOrders: row.orders, totalRevenue: Number(row.revenue) }
   },
 
+  // from/to: "YYYY-MM-DD" en hora de Bogotá (ambos días incluidos).
+  // Incluye el período inmediatamente anterior de igual duración para comparar.
   async getAccountingReport({ from, to }) {
-    // Parsear fechas — siempre cubrir el día completo
-    const dateFrom = from
-      ? (() => { const d = new Date(from + "T00:00:00.000Z"); return d })()
-      : (() => { const d = new Date(); d.setUTCDate(d.getUTCDate() - 6); d.setUTCHours(0,0,0,0); return d })()
+    const toDate   = to   || bogotaToday()
+    const fromDate = from || shiftDate(toDate, -6)
+    if (fromDate > toDate) throw { statusCode: 400, message: "Rango de fechas inválido" }
+    const days = daysBetween(fromDate, toDate)
+    if (days.length > MAX_REPORT_DAYS) throw { statusCode: 400, message: `El rango máximo es de ${MAX_REPORT_DAYS} días` }
+    const prevTo   = shiftDate(fromDate, -1)
+    const prevFrom = shiftDate(fromDate, -days.length)
+    const prevDays = daysBetween(prevFrom, prevTo)
+    const cur  = bogotaRange(fromDate, toDate)
+    const prev = bogotaRange(prevFrom, prevTo)
+    const dateFrom = cur.from, dateTo = cur.to
 
-    const dateTo = to
-      ? (() => { const d = new Date(to + "T23:59:59.999Z"); return d })()
-      : (() => { const d = new Date(); d.setUTCHours(23,59,59,999); return d })()
-
-    // Totales generales
-    const [completedAgg, completedCount, cancelledCount] = await Promise.all([
-      prisma.order.aggregate({ where: { createdAt: { gte: dateFrom, lte: dateTo }, status: "COMPLETED" }, _sum: { total: true } }),
-      prisma.order.count({ where: { createdAt: { gte: dateFrom, lte: dateTo }, status: "COMPLETED" } }),
-      prisma.order.count({ where: { createdAt: { gte: dateFrom, lte: dateTo }, status: "CANCELLED" } }),
-    ])
-
-    const totalRevenue = Number(completedAgg._sum.total ?? 0)
-    const avgTicket    = completedCount > 0 ? totalRevenue / completedCount : 0
-
-    // IDs de órdenes completadas — necesario para sub-queries (Prisma no permite filtrar por relación en groupBy)
-    const completedOrders = await prisma.order.findMany({
-      where: { createdAt: { gte: dateFrom, lte: dateTo }, status: "COMPLETED" },
-      select: { id: true },
-    })
-    const orderIds = completedOrders.map(o => o.id)
-
-    // Desglose por método de pago
-    let paymentBreakdown = []
-    if (orderIds.length > 0) {
-      const paymentRows = await prisma.orderPayment.groupBy({
-        by: ["paymentMethodId"],
-        where: { orderId: { in: orderIds } },
-        _sum: { amount: true },
-        _count: { id: true },
-      })
-      const methods   = await prisma.paymentMethod.findMany({ where: { id: { in: paymentRows.map(r => r.paymentMethodId) } } })
-      const methodMap = Object.fromEntries(methods.map(m => [m.id, m.name]))
-      paymentBreakdown = paymentRows
-        .map(r => ({
-          name:   methodMap[r.paymentMethodId] || "Otro",
-          amount: Number(r._sum.amount ?? 0),
-          count:  r._count.id,
-          pct:    totalRevenue > 0 ? Math.round((Number(r._sum.amount ?? 0) / totalRevenue) * 100) : 0,
-        }))
-        .sort((a, b) => b.amount - a.amount)
-    }
-
-    // Tendencia diaria (una query por día, máximo 31 iteraciones)
-    const msPerDay = 86_400_000
-    const dayCount = Math.min(Math.ceil((dateTo - dateFrom) / msPerDay) + 1, 31)
-    const dailyTrend = await Promise.all(
-      Array.from({ length: dayCount }, (_, i) => {
-        const dayStart = new Date(dateFrom.getTime() + i * msPerDay)
-        dayStart.setUTCHours(0, 0, 0, 0)
-        const dayEnd = new Date(dayStart); dayEnd.setUTCHours(23, 59, 59, 999)
-        return Promise.all([
-          prisma.order.aggregate({ where: { createdAt: { gte: dayStart, lte: dayEnd }, status: "COMPLETED" }, _sum: { total: true } }),
-          prisma.order.count({ where: { createdAt: { gte: dayStart, lte: dayEnd }, status: "COMPLETED" } }),
-        ]).then(([agg, cnt]) => ({
-          date:    dayStart.toISOString().split("T")[0],
-          revenue: Number(agg._sum.total ?? 0),
-          orders:  cnt,
-        }))
-      })
-    )
-
-    // Desglose por tipo de producto para la tendencia
-    if (orderIds.length > 0) {
-      const typeRows = await prisma.$queryRaw`
-        SELECT o."createdAt"::date AS date,
+    const [dayRows, prevDayRows, hourRows, paymentRows, typeRows, categoryRows, topRows,
+           cancelledRow, profit, prevProfit, expenses, prevExpenses] = await Promise.all([
+      dailyRows(dateFrom, dateTo),
+      dailyRows(prev.from, prev.to),
+      prisma.$queryRaw`
+        SELECT EXTRACT(HOUR FROM (o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Bogota')::int AS hour,
+               COUNT(DISTINCT o.id) FILTER (WHERE o.status <> 'REFUNDED')::int AS orders,
+               CAST(COALESCE(SUM(op.amount), 0) AS FLOAT) AS revenue
+        FROM "Order" o
+        LEFT JOIN "OrderPayment" op ON op."orderId" = o.id
+        WHERE o."createdAt" BETWEEN ${dateFrom} AND ${dateTo}
+          AND o.status IN ('COMPLETED', 'PARTIAL_REFUND', 'REFUNDED')
+        GROUP BY 1`,
+      prisma.$queryRaw`
+        SELECT pm.name,
+               CAST(SUM(op.amount) AS FLOAT) AS amount,
+               COUNT(*) FILTER (WHERE op.amount > 0)::int AS count
+        FROM "OrderPayment" op
+        JOIN "Order" o ON o.id = op."orderId"
+        JOIN "PaymentMethod" pm ON pm.id = op."paymentMethodId"
+        WHERE o."createdAt" BETWEEN ${dateFrom} AND ${dateTo}
+          AND o.status IN ('COMPLETED', 'PARTIAL_REFUND', 'REFUNDED')
+        GROUP BY pm.name
+        HAVING SUM(op.amount) <> 0
+        ORDER BY amount DESC`,
+      prisma.$queryRaw`
+        SELECT to_char((o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE 'America/Bogota', 'YYYY-MM-DD') AS day,
                p.type,
-               CAST(SUM(oi.quantity * oi.price) AS FLOAT) AS revenue
+               CAST(SUM((oi.quantity - oi."refundedQty") * oi.price) AS FLOAT) AS revenue
         FROM "Order" o
         JOIN "OrderItem" oi ON oi."orderId" = o.id
         JOIN "Product" p ON p.id = oi."productId"
-        WHERE o.id = ANY(${orderIds}::int[])
-        GROUP BY o."createdAt"::date, p.type
-      `
-      const typeMap = {}
-      for (const row of typeRows) {
-        const d = row.date instanceof Date ? row.date.toISOString().split("T")[0] : String(row.date)
-        if (!typeMap[d]) typeMap[d] = { SERVICE: 0, PHYSICAL: 0 }
-        typeMap[d][row.type] = Number(row.revenue)
-      }
-      for (const day of dailyTrend) {
-        day.revenueServices = typeMap[day.date]?.SERVICE ?? 0
-        day.revenueProducts = typeMap[day.date]?.PHYSICAL ?? 0
-      }
-    } else {
-      for (const day of dailyTrend) {
-        day.revenueServices = 0
-        day.revenueProducts = 0
-      }
-    }
-
-    // Top productos — raw SQL para calcular revenue correcto (price × quantity)
-    let topProducts = []
-    if (orderIds.length > 0) {
-      topProducts = await prisma.$queryRaw`
-        SELECT p.name,
-               CAST(SUM(oi.quantity) AS INT) AS quantity,
-               CAST(SUM(oi.quantity * oi.price) AS FLOAT) AS revenue
-        FROM "OrderItem" oi
+        WHERE o."createdAt" BETWEEN ${dateFrom} AND ${dateTo}
+          AND o.status IN ('COMPLETED', 'PARTIAL_REFUND')
+        GROUP BY 1, 2`,
+      prisma.$queryRaw`
+        SELECT COALESCE(c.name, 'Sin categoría') AS name,
+               CAST(SUM(oi.quantity - oi."refundedQty") AS INT) AS quantity,
+               CAST(SUM((oi.quantity - oi."refundedQty") * oi.price) AS FLOAT) AS revenue
+        FROM "Order" o
+        JOIN "OrderItem" oi ON oi."orderId" = o.id
         JOIN "Product" p ON p.id = oi."productId"
-        WHERE oi."orderId" = ANY(${orderIds}::int[])
-        GROUP BY p.id, p.name
+        LEFT JOIN "Category" c ON c.id = p."categoryId"
+        WHERE o."createdAt" BETWEEN ${dateFrom} AND ${dateTo}
+          AND o.status IN ('COMPLETED', 'PARTIAL_REFUND')
+        GROUP BY 1
+        HAVING SUM(oi.quantity - oi."refundedQty") > 0
         ORDER BY revenue DESC
-        LIMIT 5
-      `
-      topProducts = topProducts.map(r => ({
-        name: r.name,
-        quantity: Number(r.quantity),
-        revenue: Number(r.revenue),
-      }))
-    }
+        LIMIT 8`,
+      prisma.$queryRaw`
+        SELECT p.name,
+               CAST(SUM(oi.quantity - oi."refundedQty") AS INT) AS quantity,
+               CAST(SUM((oi.quantity - oi."refundedQty") * oi.price) AS FLOAT) AS revenue
+        FROM "Order" o
+        JOIN "OrderItem" oi ON oi."orderId" = o.id
+        JOIN "Product" p ON p.id = oi."productId"
+        WHERE o."createdAt" BETWEEN ${dateFrom} AND ${dateTo}
+          AND o.status IN ('COMPLETED', 'PARTIAL_REFUND')
+        GROUP BY p.id, p.name
+        HAVING SUM(oi.quantity - oi."refundedQty") > 0
+        ORDER BY revenue DESC
+        LIMIT 8`,
+      prisma.order.count({ where: { createdAt: { gte: dateFrom, lte: dateTo }, status: "CANCELLED" } }),
+      profitTotals(dateFrom, dateTo),
+      profitTotals(prev.from, prev.to),
+      expensesTotal(dateFrom, dateTo),
+      expensesTotal(prev.from, prev.to),
+    ])
+
+    const byDay  = Object.fromEntries(dayRows.map(r => [r.day, r]))
+    const byPrev = Object.fromEntries(prevDayRows.map(r => [r.day, r]))
+    const byType = {}
+    for (const r of typeRows) (byType[r.day] ??= {})[r.type] = Number(r.revenue)
+
+    const dailyTrend = days.map(date => ({
+      date,
+      revenue:         Number(byDay[date]?.revenue ?? 0),
+      orders:          byDay[date]?.orders ?? 0,
+      revenueServices: byType[date]?.SERVICE ?? 0,
+      revenueProducts: byType[date]?.PHYSICAL ?? 0,
+    }))
+    const previousTrend = prevDays.map(date => ({ date, revenue: Number(byPrev[date]?.revenue ?? 0) }))
+
+    const totals = sumDays(dayRows)
+    const prevTotals = sumDays(prevDayRows)
+
+    const byHour = Object.fromEntries(hourRows.map(r => [r.hour, r]))
+    const hourly = Array.from({ length: 24 }, (_, hour) => ({
+      hour, revenue: Number(byHour[hour]?.revenue ?? 0), orders: byHour[hour]?.orders ?? 0,
+    }))
 
     return {
-      period: { from: dateFrom.toISOString(), to: dateTo.toISOString() },
-      summary: { totalRevenue, totalOrders: completedCount, avgTicket, cancelledCount },
-      paymentBreakdown,
+      period: { from: dateFrom.toISOString(), to: dateTo.toISOString(), fromDate, toDate, previousFrom: prevFrom, previousTo: prevTo, days: days.length },
+      summary: { ...totals, cancelledCount: cancelledRow, expensesTotal: expenses, ...profit },
+      previous: { ...prevTotals, expensesTotal: prevExpenses, grossProfit: prevProfit.grossProfit },
+      paymentBreakdown: paymentRows.map(r => ({
+        name: r.name, amount: Number(r.amount), count: r.count,
+        pct: totals.totalRevenue > 0 ? Math.round((Number(r.amount) / totals.totalRevenue) * 100) : 0,
+      })),
       dailyTrend,
-      topProducts,
+      previousTrend,
+      hourly,
+      categoryBreakdown: categoryRows.map(r => ({ name: r.name, quantity: Number(r.quantity), revenue: Number(r.revenue) })),
+      topProducts: topRows.map(r => ({ name: r.name, quantity: Number(r.quantity), revenue: Number(r.revenue) })),
     }
   },
 }

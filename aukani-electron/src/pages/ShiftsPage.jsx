@@ -11,6 +11,7 @@ import {
 import { formatCOP } from "@/utils/currency"
 import { confirm } from "@/components/ui/ConfirmDialog"
 import toast from "react-hot-toast"
+import DateField from "@/components/ui/DateField"
 
 // ── Modal wrapper ─────────────────────────────────────────
 function ModalWrapper({ children, onClose }) {
@@ -861,13 +862,13 @@ export default function ShiftsPage() {
           <div className="card p-3 flex flex-wrap items-end gap-3">
             <div>
               <label className="text-xs font-medium block mb-1" style={{ color: "var(--text-muted)" }}>Desde</label>
-              <input type="date" className="input text-sm"
+              <DateField wrapperClassName="w-40" className="input text-sm"
                 value={dateFilters.from} max={dateFilters.to || undefined}
                 onChange={e => setDateFilter("from", e.target.value)} />
             </div>
             <div>
               <label className="text-xs font-medium block mb-1" style={{ color: "var(--text-muted)" }}>Hasta</label>
-              <input type="date" className="input text-sm"
+              <DateField wrapperClassName="w-40" className="input text-sm"
                 value={dateFilters.to} min={dateFilters.from || undefined}
                 onChange={e => setDateFilter("to", e.target.value)} />
             </div>

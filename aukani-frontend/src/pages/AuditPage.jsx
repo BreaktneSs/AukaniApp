@@ -2,6 +2,7 @@ import { useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { auditService } from "@/services/audit.service"
 import { ShieldCheck, ChevronLeft, ChevronRight, Loader2, X } from "lucide-react"
+import DateField from "@/components/ui/DateField"
 
 const ACTION_LABELS = {
   LOGIN:                "Inicio de sesión",
@@ -128,12 +129,12 @@ export default function AuditPage() {
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <div>
             <label className="text-xs font-medium block mb-1" style={{ color: "var(--text-muted)" }}>Desde</label>
-            <input type="date" className="input w-full text-sm"
+            <DateField className="input w-full text-sm"
               value={filters.from} onChange={e => setFilter("from", e.target.value)} />
           </div>
           <div>
             <label className="text-xs font-medium block mb-1" style={{ color: "var(--text-muted)" }}>Hasta</label>
-            <input type="date" className="input w-full text-sm"
+            <DateField className="input w-full text-sm"
               value={filters.to} onChange={e => setFilter("to", e.target.value)} />
           </div>
           <div>

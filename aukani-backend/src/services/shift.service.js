@@ -95,6 +95,59 @@ function enrichOpenShift(shift) {
   return { ...rest, shiftPayments: liveShiftPayments, expenses: expenses || [] }
 }
 
+// Cobros por método de pago y efectivo esperado de un turno (abierto o cerrado).
+// Única fuente: la usan el cierre de turno y el dashboard, así que siempre coinciden.
+// Efectivo esperado = apertura + cobros en efectivo (ventas, reservas) - egresos en efectivo.
+// Las devoluciones ya van como pagos negativos de la venta.
+export async function shiftCashSummary(shiftId, openingCash) {
+  const orders = await prisma.order.findMany({
+    where: { shiftId, status: { in: ["COMPLETED", "PARTIAL_REFUND", "REFUNDED"] } },
+    select: { payments: { select: { paymentMethodId: true, amount: true } } },
+  })
+
+  const paymentTotals = {}
+  for (const order of orders) {
+    for (const payment of order.payments) {
+      paymentTotals[payment.paymentMethodId] = (paymentTotals[payment.paymentMethodId] || 0) + Number(payment.amount)
+    }
+  }
+
+  const completedReservations = await prisma.reservation.findMany({
+    where: { completedShiftId: shiftId, status: "COMPLETED" },
+    select: { depositAmount: true, depositMethodId: true, remainingAmount: true, remainingMethodId: true },
+  })
+  for (const res of completedReservations) {
+    if (res.depositMethodId && res.depositAmount) {
+      paymentTotals[res.depositMethodId] = (paymentTotals[res.depositMethodId] || 0) + Number(res.depositAmount)
+    }
+    if (res.remainingMethodId && res.remainingAmount) {
+      paymentTotals[res.remainingMethodId] = (paymentTotals[res.remainingMethodId] || 0) + Number(res.remainingAmount)
+    }
+  }
+
+  const cancelledReservations = await prisma.reservation.findMany({
+    where: { cancelledShiftId: shiftId, status: "CANCELLED" },
+    select: { depositAmount: true, depositMethodId: true, refundPct: true },
+  })
+  for (const res of cancelledReservations) {
+    const retentionPct = 100 - (res.refundPct ?? 0)
+    const retentionAmount = Math.round(Number(res.depositAmount) * retentionPct) / 100
+    if (retentionAmount > 0 && res.depositMethodId) {
+      paymentTotals[res.depositMethodId] = (paymentTotals[res.depositMethodId] || 0) + retentionAmount
+    }
+  }
+
+  const expenses = await prisma.expense.findMany({ where: { shiftId } })
+  const cashMethod = await prisma.paymentMethod.findFirst({ where: { name: "Efectivo" } })
+  const cashSales = paymentTotals[cashMethod?.id] || 0
+  const cashExpenses = expenses
+    .filter(e => e.paymentMethodId === cashMethod?.id)
+    .reduce((s, e) => s + Number(e.amount), 0)
+  const expectedCash = Number(openingCash) + cashSales - cashExpenses
+
+  return { paymentTotals, cashSales, cashExpenses, expectedCash }
+}
+
 export const shiftService = {
   async getOpenShift(userId) {
     const shift = await prisma.shift.findFirst({
@@ -141,10 +194,6 @@ export const shiftService = {
   async closeShift(shiftId, userId, role, { closingCash, notes }) {
     const shift = await prisma.shift.findUnique({
       where: { id: shiftId },
-      include: {
-        orders: { where: { status: { in: ["COMPLETED", "PARTIAL_REFUND", "REFUNDED"] } }, include: { payments: true } },
-        shiftPayments: true,
-      },
     })
 
     if (!shift) throw { statusCode: 404, message: "Turno no encontrado" }
@@ -155,45 +204,7 @@ export const shiftService = {
       throw { statusCode: 403, message: "No puedes cerrar el turno de otro cajero" }
     }
 
-    const paymentTotals = {}
-    for (const order of shift.orders) {
-      for (const payment of order.payments) {
-        paymentTotals[payment.paymentMethodId] = (paymentTotals[payment.paymentMethodId] || 0) + Number(payment.amount)
-      }
-    }
-
-    const completedReservations = await prisma.reservation.findMany({
-      where: { completedShiftId: shiftId, status: "COMPLETED" },
-      select: { depositAmount: true, depositMethodId: true, remainingAmount: true, remainingMethodId: true },
-    })
-    for (const res of completedReservations) {
-      if (res.depositMethodId && res.depositAmount) {
-        paymentTotals[res.depositMethodId] = (paymentTotals[res.depositMethodId] || 0) + Number(res.depositAmount)
-      }
-      if (res.remainingMethodId && res.remainingAmount) {
-        paymentTotals[res.remainingMethodId] = (paymentTotals[res.remainingMethodId] || 0) + Number(res.remainingAmount)
-      }
-    }
-
-    const cancelledReservations = await prisma.reservation.findMany({
-      where: { cancelledShiftId: shiftId, status: "CANCELLED" },
-      select: { depositAmount: true, depositMethodId: true, refundPct: true },
-    })
-    for (const res of cancelledReservations) {
-      const retentionPct = 100 - (res.refundPct ?? 0)
-      const retentionAmount = Math.round(Number(res.depositAmount) * retentionPct) / 100
-      if (retentionAmount > 0 && res.depositMethodId) {
-        paymentTotals[res.depositMethodId] = (paymentTotals[res.depositMethodId] || 0) + retentionAmount
-      }
-    }
-
-    const expenses = await prisma.expense.findMany({ where: { shiftId } })
-    const cashMethod = await prisma.paymentMethod.findFirst({ where: { name: "Efectivo" } })
-    const cashSales = paymentTotals[cashMethod?.id] || 0
-    const cashExpenses = expenses
-      .filter(e => e.paymentMethodId === cashMethod?.id)
-      .reduce((s, e) => s + Number(e.amount), 0)
-    const expectedCash = Number(shift.openingCash) + cashSales - cashExpenses
+    const { paymentTotals, expectedCash } = await shiftCashSummary(shiftId, shift.openingCash)
     const difference = Number(closingCash) - expectedCash
 
     const shiftPaymentData = Object.entries(paymentTotals).map(([methodId, total]) => ({

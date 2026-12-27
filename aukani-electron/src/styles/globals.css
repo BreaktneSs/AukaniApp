@@ -1,4 +1,11 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,300;9..40,400;9..40,500;9..40,600;9..40,700&family=Syne:wght@600;700;800&display=swap');
+@import '@fontsource/dm-sans/latin-300.css';
+@import '@fontsource/dm-sans/latin-400.css';
+@import '@fontsource/dm-sans/latin-500.css';
+@import '@fontsource/dm-sans/latin-600.css';
+@import '@fontsource/dm-sans/latin-700.css';
+@import '@fontsource/syne/latin-600.css';
+@import '@fontsource/syne/latin-700.css';
+@import '@fontsource/syne/latin-800.css';
 
 @tailwind base;
 @tailwind components;
@@ -67,17 +74,6 @@
   input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
   input[type="number"] { -moz-appearance: textfield; }
 
-  /* Date picker: always visible */
-  input[type="date"]::-webkit-calendar-picker-indicator {
-    filter: brightness(0) opacity(0.5);
-    cursor: pointer;
-    padding: 2px;
-    border-radius: 3px;
-  }
-  .dark input[type="date"]::-webkit-calendar-picker-indicator {
-    filter: brightness(0) invert(1) opacity(0.7);
-  }
-  input[type="date"] { color-scheme: inherit; }
 
   body {
     @apply font-sans text-sm antialiased;

@@ -19,7 +19,7 @@ const STATUS = {
 
 // ── Detail modal ──────────────────────────────────────────────────────────────
 function OrderDetail({ order, onClose, onRefund, onPrint, printing }) {
-  const canRefund = order.status === "COMPLETED" || order.status === "PARTIAL_REFUND"
+  const canRefund = (order.status === "COMPLETED" || order.status === "PARTIAL_REFUND") && order.shift?.status === "OPEN"
   const hasRefunds = order.items?.some(i => i.refundedQty > 0)
 
   return (
@@ -484,7 +484,7 @@ export default function SalesPage() {
               </thead>
               <tbody>
                 {orders.map((o, i) => {
-                  const canRefund = o.status === "COMPLETED" || o.status === "PARTIAL_REFUND"
+                  const canRefund = (o.status === "COMPLETED" || o.status === "PARTIAL_REFUND") && o.shift?.status === "OPEN"
                   return (
                     <tr key={o.id} className="border-b transition-colors hover:opacity-80"
                       style={{ borderColor: "var(--border)", background: i % 2 === 0 ? "transparent" : "var(--bg-primary)" }}>

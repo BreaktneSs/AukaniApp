@@ -12,6 +12,7 @@ import {
 } from "lucide-react"
 import { formatCOP } from "@/utils/currency"
 import toast from "react-hot-toast"
+import DateField from "@/components/ui/DateField"
 
 const STATUS = {
   PENDING:   { label: "Pendiente",   color: "var(--brand)",   bg: "var(--brand-light)" },
@@ -143,7 +144,7 @@ function CreateModal({ onClose, paymentMethods }) {
           </div>
           <div>
             <label className="block text-xs font-semibold mb-1.5" style={{ color: "var(--text-muted)" }}>Fecha *</label>
-            <input type="date" style={inputStyle} required value={form.scheduledAt} onChange={e => set("scheduledAt", e.target.value)} />
+            <DateField style={inputStyle} required value={form.scheduledAt} onChange={e => set("scheduledAt", e.target.value)} />
           </div>
           <div className="col-span-2">
             <label className="block text-xs font-semibold mb-1.5" style={{ color: "var(--text-muted)" }}>Notas</label>

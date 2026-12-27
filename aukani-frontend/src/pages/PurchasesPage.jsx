@@ -11,6 +11,7 @@ import {
   Calendar, DollarSign, RotateCcw, AlertTriangle,
 } from "lucide-react"
 import toast from "react-hot-toast"
+import DateField from "@/components/ui/DateField"
 
 // ── Helpers ───────────────────────────────────────────────
 function getReturnStatus(purchase) {
@@ -782,14 +783,14 @@ export default function PurchasesPage() {
           {/* Desde */}
           <div className="relative" style={{ flex: "1 1 130px" }}>
             <Calendar size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: "var(--text-muted)" }} />
-            <input type="date" className="input pl-8 text-xs py-2 w-full"
+            <DateField hideIcon className="input pl-8 text-xs py-2 w-full"
               value={filterFrom} onChange={e => { setFilterFrom(e.target.value); setHistPage(1) }} />
           </div>
 
           {/* Hasta */}
           <div className="relative" style={{ flex: "1 1 130px" }}>
             <Calendar size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: "var(--text-muted)" }} />
-            <input type="date" className="input pl-8 text-xs py-2 w-full"
+            <DateField hideIcon className="input pl-8 text-xs py-2 w-full"
               value={filterTo} onChange={e => { setFilterTo(e.target.value); setHistPage(1) }} />
           </div>
 

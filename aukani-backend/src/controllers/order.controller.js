@@ -1,4 +1,5 @@
 import { orderService } from "../services/order.service.js"
+import { salesReportService } from "../services/salesReport.service.js"
 import { auditService } from "../services/audit.service.js"
 
 const ip = (req) => req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip
@@ -47,6 +48,16 @@ export const orderController = {
   async getAccountingReport(req, reply) {
     const { from, to } = req.query
     return reply.send(await orderService.getAccountingReport({ from, to }))
+  },
+
+  async getSalesReport(req, reply) {
+    const { from, to } = req.query
+    const { buffer, filename } = await salesReportService.buildWorkbook({ from, to })
+    return reply
+      .header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+      .header("Content-Disposition", `attachment; filename="${filename}"`)
+      .header("Access-Control-Expose-Headers", "Content-Disposition")
+      .send(buffer)
   },
 
   async refund(req, reply) {

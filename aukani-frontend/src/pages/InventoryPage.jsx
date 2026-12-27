@@ -19,6 +19,7 @@ import {
 import Checkbox from "@/components/ui/Checkbox"
 import toast from "react-hot-toast"
 import { confirm } from "@/components/ui/ConfirmDialog"
+import DateField from "@/components/ui/DateField"
 
 // ── Tipos de movimiento ───────────────────────────────────
 const TYPE = {
@@ -989,10 +990,10 @@ function SnapshotModal({ onClose }) {
         </div>
 
         <div className="flex gap-2 mb-4">
-          <input
-            type="date" value={date} max={today}
+          <DateField
+            wrapperClassName="flex-1" value={date} max={today}
             onChange={e => setDate(e.target.value)}
-            className="input flex-1"
+            className="input"
             style={{ background: "var(--bg-primary)", borderColor: "var(--border)", color: "var(--text-primary)" }}
           />
           <button

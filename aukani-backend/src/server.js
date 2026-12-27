@@ -24,6 +24,7 @@ import { accountRoutes }   from "./routes/account.routes.js"
 import { expenseRoutes }     from "./routes/expense.routes.js"
 import { reservationRoutes } from "./routes/reservation.routes.js"
 import { purchaseRoutes }    from "./routes/purchase.routes.js"
+import { dashboardRoutes }   from "./routes/dashboard.routes.js"
 import { errorHandler }    from "./middlewares/errorHandler.js"
 import prisma              from "./config/prisma.js"
 
@@ -74,6 +75,7 @@ await app.register(expenseRoutes)
 await app.register(reservationRoutes)
 await app.register(purchaseRoutes)
 await app.register(auditRoutes)
+await app.register(dashboardRoutes)
 
 // ── Health check ─────────────────────────────────────────
 app.get("/", async () => ({ status: "Aukani POS API running", version: "2.0.0" }))
